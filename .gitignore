@@ -16,3 +16,10 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# 仿真运行产生的数据（外部对象存储、生产方暂存与状态日志）
+run-data/
+/tmp/
+*.bin
+*.spool
+*.log

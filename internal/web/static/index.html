@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>海水淡化站消息队列仿真监控</title>
+<style>
+  :root {
+    --bg: #0f1720; --panel: #18222e; --line: #273342; --txt: #d7e0ea;
+    --muted: #8aa0b4; --accent: #4cc2ff; --ok: #3ddc97; --warn: #ffb454;
+    --bad: #ff6b6b; --purple: #b39dff;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+    font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",monospace; }
+  header { padding:14px 22px; border-bottom:1px solid var(--line);
+    display:flex; align-items:center; gap:18px; flex-wrap:wrap; background:#121b26;}
+  h1 { font-size:16px; margin:0; font-weight:600; }
+  .pill { padding:2px 10px; border-radius:20px; font-size:12px; border:1px solid var(--line);}
+  .pill.run { color:var(--accent); border-color:var(--accent);}
+  .pill.done { color:var(--ok); border-color:var(--ok);}
+  .grid { display:grid; grid-template-columns: repeat(12,1fr); gap:14px; padding:16px 22px;}
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:14px 16px; grid-column: span 12;}
+  .span4 { grid-column: span 4;} .span6{grid-column:span 6;} .span8{grid-column:span 8;}
+  @media (max-width:1100px){.span4,.span6,.span8{grid-column:span 12;}}
+  .card h2 { font-size:13px; margin:0 0 10px; color:var(--muted); font-weight:600;
+    text-transform:uppercase; letter-spacing:.06em;}
+  .kv { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed #23303f;}
+  .kv:last-child{border-bottom:none;}
+  .kv b { color:#fff; font-weight:600;}
+  table { width:100%; border-collapse:collapse; font-size:12px;}
+  th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line);
+    vertical-align:top; word-break:break-all;}
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel);}
+  .tag { display:inline-block; padding:1px 7px; border-radius:5px; font-size:11px; white-space:nowrap;}
+  .tag.large { background:#3a2a12; color:var(--warn);}
+  .tag.small { background:#13312a; color:var(--ok);}
+  .tag.ordered { background:#241f3d; color:var(--purple);}
+  .tag.unordered { background:#1d2c3d; color:var(--accent);}
+  .st-pending{color:var(--muted);} .st-inflight{color:var(--accent);}
+  .st-acked{color:var(--ok);} .st-dlq{color:var(--bad);} .st-redeliver{color:var(--warn);}
+  .bar { height:8px; background:#24303e; border-radius:6px; overflow:hidden; margin-top:6px;}
+  .bar > i { display:block; height:100%; background:linear-gradient(90deg,#4cc2ff,#3ddc97);}
+  .sub { font-size:11px; color:var(--muted); margin-top:3px;}
+  .grp { display:inline-block; min-width:52px; margin:2px 4px 2px 0;}
+  .deadline { font-size:11px;}
+  .dl-ok{color:var(--ok);} .dl-soon{color:var(--warn);} .dl-over{color:var(--bad);}
+  .ev { font-size:11.5px; padding:3px 0; border-bottom:1px dotted #23303f; display:flex; gap:8px;}
+  .ev time{color:var(--muted); white-space:nowrap;}
+  .check-ok{color:var(--ok);} .check-bad{color:var(--bad); font-weight:700;}
+  .scroll { max-height:420px; overflow:auto;}
+  code { color:var(--accent);}
+  .muted{color:var(--muted);}
+</style>
+</head>
+<body>
+<header>
+  <h1>海水淡化站 · 大消息队列仿真监控</h1>
+  <span id="runState" class="pill run">运行中</span>
+  <span class="muted">虚拟时间 <b id="vtime" style="color:#fff">-</b></span>
+  <span class="muted">刷新 1s · 固定种子可复现</span>
+</header>
+
+<div class="grid">
+  <div class="card span4">
+    <h2>外部对象存储占用</h2>
+    <div class="kv"><span>可用状态</span><b id="stAvail">-</b></div>
+    <div class="kv"><span>对象数</span><b id="stObjs">-</b></div>
+    <div class="kv"><span>存活引用字节</span><b id="stLive">-</b></div>
+    <div class="kv"><span>待 GC 字节</span><b id="stGarbage">-</b></div>
+    <div class="kv"><span>磁盘实际占用</span><b id="stTotal">-</b></div>
+    <div class="bar"><i id="stBar" style="width:0%"></i></div>
+    <div class="sub" id="stLimit">-</div>
+    <div class="kv" style="margin-top:8px"><span>累计 Put / Get</span><b id="stIO">-</b></div>
+    <div class="kv"><span>故障窗口 / 瞬时 IO 错</span><b id="stErr">-</b></div>
+  </div>
+
+  <div class="card span4">
+    <h2>Broker 队列计数</h2>
+    <div class="kv"><span>主题 / 订阅</span><b id="bkTopics">-</b></div>
+    <div class="kv"><span>排队中</span><b id="bkQueued">-</b></div>
+    <div class="kv"><span>处理中（在途）</span><b id="bkInflight">-</b></div>
+    <div class="kv"><span>延迟重投</span><b id="bkDelayed">-</b></div>
+    <div class="kv"><span>失败队列 DLQ</span><b id="bkDLQ">-</b></div>
+    <div class="kv"><span>累计发布 / ack</span><b id="bkPub">-</b></div>
+    <div class="kv"><span>累计重投</span><b id="bkRedel">-</b></div>
+  </div>
+
+  <div class="card span4">
+    <h2>主题与保序配置</h2>
+    <table><thead><tr><th>主题</th><th>保序</th><th>订阅组</th></tr></thead>
+    <tbody id="topicBody"></tbody></table>
+  </div>
+
+  <div class="card span12" id="reportCard" style="display:none">
+    <h2>自测核对报告</h2>
+    <div id="reportBody"></div>
+  </div>
+
+  <div class="card span12">
+    <h2>最近消息（大消息正文位置 / 订阅进度 / 投递时限）</h2>
+    <div class="scroll">
+    <table>
+      <thead><tr>
+        <th>消息 ID</th><th>主题</th><th>大小</th><th>正文位置</th>
+        <th>订阅处理进度（共 N 家 / 已完成）</th><th>投递时限</th>
+      </tr></thead>
+      <tbody id="msgBody"></tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="card span6">
+    <h2>最近生命周期事件</h2>
+    <div class="scroll" id="evBody"></div>
+  </div>
+  <div class="card span6">
+    <h2>小消息被大消息拖慢统计</h2>
+    <div id="slowBody" class="muted">仿真结束后展示</div>
+  </div>
+</div>
+
+<script>
+const fmtBytes = n => {
+  if (n < 1024) return n + ' B';
+  const u = ['KB','MB','GB','TB']; let i=-1;
+  do { n/=1024; i++; } while (n>=1024 && i<u.length-1);
+  return n.toFixed(n>=100?0:1)+' '+u[i];
+};
+const esc = s => String(s??'').replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const pad = n => String(n).padStart(2,'0');
+const fmtTime = t => {
+  if (!t) return '-';
+  const d = new Date(t);
+  return pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+};
+const stClass = s => 'st-'+s;
+const stText = s => ({pending:'排队',inflight:'处理中',acked:'已完成',dlq:'失败队列',redeliver:'待重投'}[s]||s);
+
+async function tick(){
+  let snap;
+  try { snap = await (await fetch('/api/state')).json(); }
+  catch(e){ return; }
+  document.getElementById('vtime').textContent = fmtTime(snap.virtualTime);
+  const rs = document.getElementById('runState');
+  rs.textContent = snap.running ? '运行中' : '已结束';
+  rs.className = 'pill ' + (snap.running ? 'run' : 'done');
+
+  // 存储
+  const s = snap.storage;
+  document.getElementById('stAvail').innerHTML = s.available
+    ? '<span class="st-acked">可用</span>' : '<span class="st-dlq">故障窗口中</span>';
+  document.getElementById('stObjs').textContent = s.objectCount;
+  document.getElementById('stLive').textContent = fmtBytes(s.liveBytes);
+  document.getElementById('stGarbage').textContent = fmtBytes(s.garbageBytes);
+  document.getElementById('stTotal').textContent = fmtBytes(s.totalBytes);
+  const pct = s.segmentLimit ? Math.min(100, 100*s.totalBytes/s.segmentLimit) : 0;
+  document.getElementById('stBar').style.width = pct.toFixed(1)+'%';
+  document.getElementById('stLimit').textContent = '配额 '+fmtBytes(s.segmentLimit)+'，已用 '+pct.toFixed(1)+'%';
+  document.getElementById('stIO').textContent = s.putCount+' / '+s.getCount;
+  document.getElementById('stErr').textContent = s.outageCount+' / '+s.ioErrors;
+
+  // broker
+  const b = snap.broker;
+  document.getElementById('bkTopics').textContent = b.topics+' / '+b.subscriptions;
+  document.getElementById('bkQueued').textContent = b.queuedMessages;
+  document.getElementById('bkInflight').textContent = b.inflightMessages;
+  document.getElementById('bkDelayed').textContent = b.delayedMessages;
+  document.getElementById('bkDLQ').textContent = b.dlqMessages;
+  document.getElementById('bkPub').textContent = b.totalPublished+' / '+b.totalAcked;
+  document.getElementById('bkRedel').textContent = b.totalRedelivered;
+
+  // 主题
+  document.getElementById('topicBody').innerHTML = snap.topics.map(t =>
+    `<tr><td><code>${esc(t.name)}</code></td>
+     <td><span class="tag ${t.ordered?'ordered':'unordered'}">${t.ordered?'保序':'不保序'}</span></td>
+     <td>${t.groups.map(g=>'<span class="tag unordered">'+esc(g)+'</span>').join('')}</td></tr>`).join('');
+
+  // 消息表
+  document.getElementById('msgBody').innerHTML = snap.messages.map(m => {
+    const done = m.groups.filter(g=>g.state==='acked').length;
+    const loc = m.large
+      ? `<span class="tag large">外部存储</span><div class="sub"><code>${esc(m.storageKey)}</code></div>`
+      : `<span class="tag small">内联在 broker</span>`;
+    const groups = m.groups.map(g => {
+      const dl = g.deadline ? deadlineView(g, snap.virtualTime) : '';
+      return `<div class="grp"><span class="${stClass(g.state)}">●</span> ${esc(g.group)}
+        <span class="muted">${stText(g.state)}${g.redeliveries?' ↻'+g.redeliveries:''}</span>
+        <div class="deadline">${dl}</div></div>`;
+    }).join('');
+    return `<tr>
+      <td><code>${esc(m.id)}</code><div class="sub">${esc(m.producer||'')}</div></td>
+      <td>${esc(m.topic)}</td>
+      <td>${fmtBytes(m.size)}<br><span class="tag ${m.large?'large':'small'}">${m.large?'大消息':'小消息'}</span></td>
+      <td>${loc}${m.checksum?'<div class="sub">sha256 '+esc(m.checksum.slice(0,12))+'…</div>':''}</td>
+      <td>${done} / ${m.groups.length} 家完成<div style="margin-top:4px">${groups}</div></td>
+      <td>${deadlineSummary(m, snap.virtualTime)}</td>
+    </tr>`;
+  }).join('');
+
+  // 事件
+  document.getElementById('evBody').innerHTML = snap.recentEvents.map(ev =>
+    `<div class="ev"><time>${fmtTime(ev.virtualTime)}</time>
+     <span>${eventText(ev)}</span></div>`).join('');
+
+  // 报告
+  if (snap.report){
+    const r = snap.report;
+    document.getElementById('reportCard').style.display='block';
+    document.getElementById('reportBody').innerHTML =
+      '<table><thead><tr><th>核对项</th><th>结果</th><th>详情</th></tr></thead><tbody>'+
+      r.checks.map(c=>`<tr><td>${esc(c.name)}</td>
+        <td class="${c.passed?'check-ok':'check-bad'}">${c.passed?'通过':'失败'}</td>
+        <td class="muted">${esc(c.detail)}</td></tr>`).join('')+
+      '</tbody></table>'+
+      `<div class="sub" style="margin-top:8px">重投原因分布：<code>${esc(JSON.stringify(r.redeliverByReason))}</code>
+       ；取件超时重投 ${r.fetchTimeouts}；顺序违例 ${r.orderViolations}</div>`;
+    document.getElementById('slowBody').innerHTML =
+      '<table><thead><tr><th>订阅组</th><th>小消息</th><th>被大消息阻塞</th>'+
+      '<th>p50</th><th>p95</th><th>p99</th><th>max</th><th>均值</th></tr></thead><tbody>'+
+      r.slowdowns.map(x=>`<tr><td>${esc(x.group)}</td><td>${x.smallMessages}</td>
+        <td>${x.blockedByLarge}</td><td>${x.p50WaitMs}ms</td><td>${x.p95WaitMs}ms</td>
+        <td>${x.p99WaitMs}ms</td><td>${x.maxWaitMs}ms</td><td>${x.avgWaitMs}ms</td></tr>`).join('')+
+      '</tbody></table>';
+  }
+}
+
+function deadlineView(g, now){
+  if (!g.deadline) return '';
+  const remain = new Date(g.deadline) - new Date(now);
+  const cls = g.state==='acked' ? 'dl-ok' : remain<0 ? 'dl-over' : remain<30000 ? 'dl-soon' : 'dl-ok';
+  return `<span class="${cls}">时限 ${fmtTime(g.deadline)}（${g.fetching?'取正文中':'处理中'}）</span>`;
+}
+function deadlineSummary(m, now){
+  const inflight = m.groups.filter(g=>g.state==='inflight' && g.deadline);
+  if (!inflight.length) return '<span class="muted">无在途投递</span>';
+  return inflight.map(g=>`<div>${esc(g.group)}: ${deadlineView(g,now)}</div>`).join('');
+}
+const EV = {
+  published:'发布', publish_failed:'发布失败', producer_crash:'生产方崩溃',
+  delivery:'投递', fetch_start:'开始取正文', fetch_done:'正文取回', fetch_fail:'取正文失败',
+  lease_extended:'取件租约续期', acked:'处理完成', nacked:'消费失败(nack)',
+  redelivered:'重投', dlq:'进入失败队列', dlq_replayed:'DLQ重放', gc:'外部对象GC',
+  storage_outage:'存储故障', storage_recover:'存储恢复', consumer_restart:'消费组重启'
+};
+function eventText(ev){
+  const t = EV[ev.type]||ev.type;
+  const who = ev.group ? ' → '+ev.group : '';
+  const msg = ev.msgId ? ' <code>'+esc(ev.msgId)+'</code>' : '';
+  const extra = ev.reason ? ' <span class="muted">('+esc(ev.reason)+')</span>'
+    : ev.detail ? ' <span class="muted">'+esc(ev.detail)+'</span>' : '';
+  return esc(t)+who+msg+extra+(ev.size?' <span class="muted">'+fmtBytes(ev.size)+'</span>':'');
+}
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>
